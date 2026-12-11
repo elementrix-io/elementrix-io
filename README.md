@@ -7,7 +7,7 @@ Deployment Models: Standalone (Docker Compose) and Kubernetes
 Elementrix is a Data Hub & Marketplace platform, that leverages the concept of federated data mesh, where different teams collaborates together to provide 360 business driven data products, the products provided by the platform is discoverable, reachable, self-serviceable, available for immediate consumption by different applications / Platforms, supports economy of data , data democracy and governance of data access & distribution
 Moreover, every access to any of the data products is centralized, which is subject to governance, auditing ,spike arresting and access patterns detections.
 
-##Supported Technology Stack
+## Supported Technology Stack
 | Component | Supported Versions | Notes |
 | :--- | :--- | :--- |
 | PostgreSQL | 14.x, 15.x, 16.x | External DB required for production |
@@ -75,14 +75,15 @@ Ensure the following files and directories are present in your deployment direct
 
 - `services-docker-compose.yml`: Infrastructure services (Kafka, Postgres, Redis, etc.)
 - `microservices-docker-compose.yml`: Application microservices.
-Important this file has to be modified before init the scripts
+- `monitoring-stack/`: Prometheus, Grafana, Loki and Grafana Alloy (log collector) compose file and configs.
+- `elementrix-install.sh` / `elementrix-clean.sh`: install and cleanup scripts.
 - `.env`: Environment variables configuration.
-DATA_ELEMENT_PORTAL_URL=http://localhost change localhost to your machine ip
+  The host-dependent URLs (`DATA_ELEMENT_PORTAL_URL`, `API_BASE_URL`, ...) are set automatically by `elementrix-install.sh`. Update your `smtp credentials`, `allowed domains`, etc. manually.
 - `init.sql`: Initialization script for PostgreSQL (mapped in `services-docker-compose.yml`).
-- `realm-import/`: Keycloak realm import data (mapped in `services-docker-compose.yml`).
+- `elementrix-realm.json`: Keycloak realm import data (mapped in `services-docker-compose.yml`).
 - `nginx.conf`: Nginx configuration file for reverse proxy.
-Important this file has to be modified before init the scripts
-- `.env.frontend`: it contain the web-portal url and has to be change from 127.0.0.1 to your local machine ip.
+  No edits needed for the host; it only proxies to internal containers.
+- `.env.frontend`: contains the web-portal URLs; the host is set automatically by `elementrix-install.sh`.
 - update your (`smtp credentials`, `API_BASE_URL`, `allowed domains`, etc.) in the `.env` file.
 - prepare your data sources using this guide: https://docs.elementrix.io/en/debezium-guide
 - after creating new data sources and application, please allow 5 minutes so all data sources and applications are fully cached.
@@ -102,15 +103,14 @@ you must see successfully login message
 
 ## ▶️ Deployment Instructions
 
-Clone the platform commponant via 
+Clone the platform repository:
 
+```bash
 git clone https://github.com/elementrix-io/elementrix-io
+cd elementrix-io
+```
 
-once clone done run 
-
-cd elementrix-setup
-
-###  Make the startup script executable
+### Make the startup script executable
 
 ```bash
 chmod +x elementrix-install.sh
@@ -120,6 +120,15 @@ chmod +x elementrix-install.sh
 ```bash
 ./elementrix-install.sh
 ```
+
+Options:
+
+| Flag | Description |
+|------|-------------|
+| `--host <ip-or-domain>` | Address users reach the platform on. If omitted, the script asks (default: auto-detected IP). Also settable via `ELEMENTRIX_HOST`. Rewrites the host in `.env` and `.env.frontend` (originals saved as `*.orig`) |
+| `--pull` | Pull the latest images before starting |
+| `--no-wait` | Do not wait for containers to become healthy (default wait: 180s, override with `WAIT_TIMEOUT=<seconds>`) |
+| `-h`, `--help` | Show usage |
 
 Please allow 5 minutes after finishing the installation script so all services can fully start.
 
@@ -133,21 +142,34 @@ After successful deployment, you can access the various components at the follow
 | **Elementrix Web Portal** | [http://your machine ip](http://localhost) | Main User Interface | sysowner@digitalforrest-me.com | 1 |
 | **Keycloak** | [http://your machine ip:8080](http://localhost:8080) | Identity & Access Management | admin | admin |
 | **Grafana** | [http://your machine ip:3000](http://localhost:3000) | Grafana Dashboards | admin | admin |
-| **Prometheus** | [http://your machine ip:9090](http://localhost:9090) | Prometheus |  |  |
+| **Prometheus** | [http://your machine ip:9090](http://localhost:9090) | Metrics |  |  |
+| **Alloy** | [http://your machine ip:12345](http://localhost:12345) | Log collector UI (ships container logs to Loki, viewable in Grafana) |  |  |
+
+> Change the default Grafana and Keycloak passwords (`admin`/`admin`) before exposing the platform outside a trusted network.
 
 
 ## ▶️ Cleanup Instructions
 
-### 1️⃣ Make the startup script executable
+### 1️⃣ Make the cleanup script executable
 
 ```bash
 chmod +x elementrix-clean.sh
 ```
 
-##Run the platform
+### 2️⃣ Run the cleanup
+
 ```bash
 ./elementrix-clean.sh
 ```
 
-## Impoertant Notes
+By default this removes the Elementrix containers, **volumes (all data)**, images and the `elementrix` network. Options:
+
+| Flag | Description |
+|------|-------------|
+| `--yes` | Skip the confirmation prompt |
+| `--keep-data` | Keep named volumes |
+| `--keep-images` | Keep downloaded images |
+| `--keep-network` | Keep the `elementrix` Docker network |
+
+## Important Notes
 Please note you need license to run this platform please contact us for more information. please visit https://elementrix.io
