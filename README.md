@@ -79,6 +79,7 @@ Ensure the following files and directories are present in your deployment direct
 - `elementrix-install.sh` / `elementrix-clean.sh`: install and cleanup scripts.
 - `.env.example`: template for the environment variables. `elementrix-install.sh` copies it to `.env` on first run (an existing `.env` is kept).
   The host-dependent URLs (`DATA_ELEMENT_PORTAL_URL`, `API_BASE_URL`, ...) are set automatically by `elementrix-install.sh`. Update your `smtp credentials`, `allowed domains`, etc. manually.
+- `etc/`: Trino configuration and catalogs (used only when the SQL Interface is enabled).
 - `init.sql`: Initialization script for PostgreSQL (mapped in `services-docker-compose.yml`).
 - `elementrix-realm.json`: Keycloak realm import data (mapped in `services-docker-compose.yml`).
 - `nginx.conf`: Nginx configuration file for reverse proxy.
@@ -133,6 +134,29 @@ Options:
 Please allow 5 minutes after finishing the installation script so all services can fully start.
 
 
+## SQL Interface (Trino + OPA)
+
+The SQL Interface is optional and needs S3 storage (AWS S3 or compatible, such as MinIO) for the OPA policy bundle. The installer asks for the S3 details.
+
+> **If you skip this configuration, the SQL Interface feature will be disabled and unavailable for use.** Trino and OPA are then not pulled or started.
+
+| Installer input | Notes |
+|---|---|
+| Bucket name, region | Region defaults to `us-east-1` |
+| Endpoint URL | Leave empty for AWS |
+| Policy bundle path | Defaults to `bundle.tar.gz`; upload the bundle to the bucket |
+| Access key ID, secret access key | Saved in `.env.sql` |
+
+- **Enable later or change:** run `./elementrix-install.sh` again. With saved settings you can keep, reconfigure or skip. Skipping removes the Trino and OPA containers.
+- **Without a terminal:** saved settings are used if present, otherwise the SQL Interface stays disabled.
+- **Data sources:** catalogs are in `etc/catalog/`. Their values come from `.env.trino` (names listed in `.env.trino.example`); the installer asks for any that are missing.
+- **Policies:** the bundle needs `allow`, `batch` and `column_mask` rules under `package trino`.
+- **Demo setup:** Trino runs over HTTP on port 6443 with no login, so any username is accepted. Restrict the port to trusted addresses.
+
+## Passwords
+
+On a new installation the installer generates the internal passwords and saves them in `.env`. An existing installation keeps its passwords. Keycloak and Grafana start with `admin` / `admin`. If you change the Keycloak admin password, also update `KC_ADMIN_PASS` and `KYC_PASSWORD` in `.env`.
+
 ## Access Points
 
 After successful deployment, you can access the various components at the following endpoints:
@@ -143,6 +167,7 @@ After successful deployment, you can access the various components at the follow
 | **Keycloak** | [http://your machine ip:8080](http://localhost:8080) | Identity & Access Management | admin | admin |
 | **Grafana** | [http://your machine ip:3000](http://localhost:3000) | Grafana Dashboards | admin | admin |
 | **Prometheus** | [http://your machine ip:9090](http://localhost:9090) | Metrics |  |  |
+| **Trino** (SQL Interface, if enabled) | [http://your machine ip:6443](http://localhost:6443) | SQL query engine | any | none |
 | **Alloy** | [http://your machine ip:12345](http://localhost:12345) | Log collector UI (ships container logs to Loki, viewable in Grafana) |  |  |
 
 > Change the default Grafana and Keycloak passwords (`admin`/`admin`) before exposing the platform outside a trusted network.
