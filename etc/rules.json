@@ -1,0 +1,59 @@
+{
+  "catalogs": [
+    {
+      "user": "administrator|admin",
+      "catalog": ".*",
+      "allow": "all"
+    },
+    {
+      "user": ".*",
+      "catalog": "system|memory|tpch|tpcds",
+      "allow": "read-only"
+    }
+  ],
+  "schemas": [
+    {
+      "user": "administrator|admin",
+      "schema": ".*",
+      "owner": true
+    },
+    {
+      "user": ".*",
+      "schema": ".*",
+      "owner": false
+    }
+  ],
+  "tables": [
+    {
+      "user": "administrator|admin",
+      "privileges": [
+        "SELECT",
+        "INSERT",
+        "DELETE",
+        "UPDATE",
+        "OWNERSHIP"
+      ]
+    },
+    {
+      "user": ".*",
+      "privileges": [
+        "SELECT"
+      ]
+    }
+  ],
+  "system_information": [
+    {
+      "user": "administrator|admin",
+      "allow": [
+        "read",
+        "write"
+      ]
+    },
+    {
+      "user": ".*",
+      "allow": [
+        "read"
+      ]
+    }
+  ]
+}
