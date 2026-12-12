@@ -138,7 +138,7 @@ services:
       KAFKA_CLUSTERS_0_KAFKA_CONNECT_1_ADDRESS: http://kafka-connect:8083
       AUTH_TYPE: "LOGIN_FORM"
       SPRING_SECURITY_USER_NAME: "admin"
-      SPRING_SECURITY_USER_PASSWORD: "admin"
+      SPRING_SECURITY_USER_PASSWORD: "${KAFKA_UI_PASSWORD:-}"
     networks:
       - elementrix
   postgres:
@@ -148,7 +148,7 @@ services:
     environment:
       POSTGRES_DB: elementrix
       POSTGRES_USER: elementrix
-      POSTGRES_PASSWORD: "ewlet123$5EL"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:-}"
     ports:
       - "5432:5432"
     command:
@@ -176,7 +176,7 @@ services:
   redis:
     image: redis:latest
     container_name: redis
-    command: ["redis-server", "--requirepass", "fLnZNHY9V", "--bind", "0.0.0.0"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-}", "--bind", "0.0.0.0"]
     ports:
       - "6379:6379"
     restart: always
@@ -186,7 +186,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "redis-cli -h localhost -p 6379 -a fLnZNHY9V ping | grep -q PONG",
+          "redis-cli -h localhost -p 6379 -a '${REDIS_PASSWORD:-}' ping | grep -q PONG",
         ]
       interval: 10s
       timeout: 5s
@@ -201,7 +201,7 @@ services:
       - discovery.type=single-node
       - network.host=0.0.0.0
       - xpack.security.enabled=true
-      - ELASTIC_PASSWORD=sdf-110-dwt
+      - ELASTIC_PASSWORD=${ES_PASSWORD:-}
       - bootstrap.memory_lock=true
       - ES_JAVA_OPTS=-Xms1g -Xmx1g
     ulimits:
@@ -218,7 +218,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "curl -fsS -u elastic:sdf-110-dwt http://localhost:9200/_cluster/health >/dev/null 2>&1",
+          "curl -fsS -u 'elastic:${ES_PASSWORD:-}' http://localhost:9200/_cluster/health >/dev/null 2>&1",
         ]
       interval: 10s
       timeout: 5s
@@ -269,6 +269,7 @@ services:
       KC_ADMIN_PASS: ${KC_ADMIN_PASS:-admin}
       TARGET_REALM: elementrix
       TARGET_CLIENT_ID: admin-service
+      KC_CLIENT_SECRET: ${KC_CLIENT_SECRET:-}
     command:
       - sh
       - -ec
@@ -341,10 +342,67 @@ services:
           -H "Content-Type: application/json" \
           --data '{"directAccessGrantsEnabled":true}' >/dev/null
 
+        # Replace the secret shipped in the realm file with the one from .env
+        if [ -n "$$KC_CLIENT_SECRET" ]; then
+          curl -fsS -X PUT "$$KC_URL/admin/realms/$$TARGET_REALM/clients/$$CLIENT_UUID" \
+            -H "Authorization: Bearer $$TOKEN" \
+            -H "Content-Type: application/json" \
+            --data "{\"secret\":\"$$KC_CLIENT_SECRET\"}" >/dev/null
+        fi
+
         echo "Keycloak init: done."
     networks:
       - elementrix
     restart: "no"
+  trino:
+    profiles: [sql]   # SQL Interface; enabled by elementrix-install.sh
+    image: trinodb/trino:481
+    container_name: trino
+    hostname: trino-coordinator
+    restart: always
+
+    ports:
+      # Host port 6443 -> Trino HTTP inside container 8080 (demo only, no TLS)
+      # Access URL: http://SERVER_IP:6443
+      - "6443:8080"
+
+    environment:
+      TZ: Africa/Cairo
+    env_file:
+      # Values for the ${ENV:...} references in ./etc
+      - path: .env.trino
+        required: false
+
+    volumes:
+      - ./etc:/etc/trino
+    networks:
+      - elementrix
+
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/v1/info || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+  # 3. Policy Engine (OPA)
+  opa:
+    profiles: [sql]   # SQL Interface; enabled by elementrix-install.sh
+    image: openpolicyagent/opa:latest
+    container_name: opa
+    hostname: opa
+    restart: always
+    networks:
+      - elementrix
+    ports:
+      - "8181:8181"       # OPA API Port
+    volumes:
+      - ./opa-config.yaml:/config/opa-config.yaml:ro
+    env_file:
+      # S3 credentials, written by elementrix-install.sh
+      - path: .env.sql
+        required: false
+    command: run --server --config-file=/config/opa-config.yaml --log-level=debug --addr=0.0.0.0:8181
+
 
 networks:
   elementrix:

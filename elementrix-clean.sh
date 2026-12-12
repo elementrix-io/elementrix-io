@@ -14,6 +14,7 @@ COMPOSE_FILES=(
   -f services-docker-compose.yml
   -f microservices-docker-compose.yml
   -f monitoring-stack/docker-compose.yml
+  --profile sql   # also remove Trino and OPA
 )
 
 usage() {
