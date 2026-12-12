@@ -77,7 +77,7 @@ Ensure the following files and directories are present in your deployment direct
 - `microservices-docker-compose.yml`: Application microservices.
 - `monitoring-stack/`: Prometheus, Grafana, Loki and Grafana Alloy (log collector) compose file and configs.
 - `elementrix-install.sh` / `elementrix-clean.sh`: install and cleanup scripts.
-- `.env`: Environment variables configuration.
+- `.env.example`: template for the environment variables. `elementrix-install.sh` copies it to `.env` on first run (an existing `.env` is kept).
   The host-dependent URLs (`DATA_ELEMENT_PORTAL_URL`, `API_BASE_URL`, ...) are set automatically by `elementrix-install.sh`. Update your `smtp credentials`, `allowed domains`, etc. manually.
 - `init.sql`: Initialization script for PostgreSQL (mapped in `services-docker-compose.yml`).
 - `elementrix-realm.json`: Keycloak realm import data (mapped in `services-docker-compose.yml`).
