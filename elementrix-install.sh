@@ -56,7 +56,11 @@ fi
 for f in services-docker-compose.yml microservices-docker-compose.yml monitoring-stack/docker-compose.yml; do
     [[ -f "$f" ]] || { echo -e "${RED}❌ Missing file: $f${NC}"; exit 1; }
 done
-[[ -f .env ]] || echo -e "${YELLOW}⚠ .env not found - using defaults / unset variables.${NC}"
+if [[ ! -f .env ]]; then
+    [[ -f .env.example ]] || { echo -e "${RED}❌ Missing file: .env.example${NC}"; exit 1; }
+    cp .env.example .env
+    echo "📄 Created .env from .env.example"
+fi
 
 # ---------------------------------------------------------------------------
 # Configure the public host (IP or domain) in .env / .env.frontend.
