@@ -171,15 +171,37 @@ After successful deployment, you can access the various components at the follow
 |---------|-----|-------------|----------|----------|
 | **Elementrix Web Portal** | [http://your machine ip](http://localhost) | Main User Interface | sysowner@digitalforrest-me.com | 1 |
 | **Keycloak** | [http://your machine ip:8080](http://localhost:8080) | Identity & Access Management | admin | admin |
-| **Grafana** | [http://your machine ip:3000](http://localhost:3000) | Grafana Dashboards | admin | admin |
+| **Grafana** | [http://your machine ip:3000](http://localhost:3000) | Log viewer (Explore → Loki). No dashboards are shipped | admin | admin |
 | **Prometheus** | [http://your machine ip:9090](http://localhost:9090) | Metrics |  |  |
 | **Trino** (SQL Interface, if enabled) | [http://your machine ip:6443](http://localhost:6443) | SQL query engine | any | none |
-| **Alloy** | [http://your machine ip:12345](http://localhost:12345) | Log collector UI (ships container logs to Loki, viewable in Grafana) |  |  |
+| **Alloy** | [http://your machine ip:12345](http://localhost:12345) | Log collector status UI only (not for reading logs). Ships container logs to Loki |  |  |
 | **Debezium Connect 1** (`connect`) | [http://your machine ip:8083](http://localhost:8083) | Debezium Kafka Connect REST API, see the [Debezium guide](https://docs.elementrix.io/en/debezium-guide) |  |  |
 | **Debezium Connect 2** (`kafka-connect`) | [http://your machine ip:8084](http://localhost:8084) | Debezium Kafka Connect REST API, see the [Debezium guide](https://docs.elementrix.io/en/debezium-guide) |  |  |
 
 > Change the default Grafana and Keycloak passwords (`admin`/`admin`) before exposing the platform outside a trusted network.
 
+
+## Application Logs
+
+Grafana is used here only as a log viewer; the platform ships no dashboards. Logs reach the end user in three steps:
+
+1. **Alloy** (log collector) discovers every running Docker container through the Docker socket and reads its stdout/stderr. It labels each line with `container`, `image`, `compose_project`, `compose_service` and `job="docker"`.
+2. Alloy pushes the lines to **Loki**, which stores them (volume `loki_data`).
+3. The user reads them in **Grafana**, where Loki is already provisioned as a data source.
+
+To view the logs of an application or service:
+
+1. Open Grafana at `http://your machine ip:3000` and log in (`admin` / `admin` by default).
+2. Go to **Explore** (compass icon in the left menu) and choose the **Loki** data source.
+3. Pick a label filter, for example `container` = the service name (or `compose_service`), then click **Run query**. The same can be typed in code mode:
+
+```
+{compose_service="<service-name>"}
+```
+
+Add a text filter to search inside the logs, for example `{compose_service="<service-name>"} |= "error"`. Use the time picker (top right) to set the range and **Live** to follow new lines.
+
+The Alloy UI (port 12345) only shows the collector's own status and pipeline health. If no logs appear, check there that the `loki.source.docker` and `loki.write` components are healthy. Logs are kept in the `loki_data` volume, so `elementrix-clean.sh --keep-data` preserves them.
 
 ## ▶️ Cleanup Instructions
 
