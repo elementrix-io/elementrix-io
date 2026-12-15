@@ -84,7 +84,7 @@ Ensure the following files and directories are present in your deployment direct
 - `elementrix-realm.json`: Keycloak realm import data (mapped in `services-docker-compose.yml`).
 - `nginx.conf`: Nginx configuration file for reverse proxy.
   No edits needed for the host; it only proxies to internal containers.
-- `.env.frontend`: contains the web-portal URLs; the host is set automatically by `elementrix-install.sh`.
+- `.env.frontend`: contains the web-portal settings. It is created from `.env.frontend.example` and filled in automatically by `elementrix-install.sh` (host, Keycloak URLs and realm, API port/protocol, docs URL).
 - update your (`smtp credentials`, `API_BASE_URL`, `allowed domains`, etc.) in the `.env` file.
 - prepare your data sources using this guide: https://docs.elementrix.io/en/debezium-guide
 - after creating new data sources and application, please allow 5 minutes so all data sources and applications are fully cached.
@@ -134,6 +134,10 @@ Options:
 Please allow 5 minutes after finishing the installation script so all services can fully start.
 
 
+## Mail service and allowed domain (required)
+
+During setup the installer asks for the SMTP details (`SPRING_MAIL_HOST`, `SPRING_MAIL_PORT`, `SPRING_MAIL_USERNAME`, `SPRING_MAIL_PASSWORD`, `SPRING_MAIL_FROM`) and the `ALLOWED_DOMAIN`, and saves them to `.env`. All of them are mandatory: leaving any empty is not accepted and the setup is aborted. On a re-run, press Enter to keep the saved values. Without a terminal, the values must already be set in `.env`.
+
 ## SQL Interface (Trino + OPA)
 
 The SQL Interface is optional and needs S3 storage (AWS S3 or compatible, such as MinIO) for the OPA policy bundle. The installer asks for the S3 details.
@@ -169,6 +173,8 @@ After successful deployment, you can access the various components at the follow
 | **Prometheus** | [http://your machine ip:9090](http://localhost:9090) | Metrics |  |  |
 | **Trino** (SQL Interface, if enabled) | [http://your machine ip:6443](http://localhost:6443) | SQL query engine | any | none |
 | **Alloy** | [http://your machine ip:12345](http://localhost:12345) | Log collector UI (ships container logs to Loki, viewable in Grafana) |  |  |
+| **Debezium Connect 1** (`connect`) | [http://your machine ip:8083](http://localhost:8083) | Debezium Kafka Connect REST API, see the [Debezium guide](https://docs.elementrix.io/en/debezium-guide) |  |  |
+| **Debezium Connect 2** (`kafka-connect`) | [http://your machine ip:8084](http://localhost:8084) | Debezium Kafka Connect REST API, see the [Debezium guide](https://docs.elementrix.io/en/debezium-guide) |  |  |
 
 > Change the default Grafana and Keycloak passwords (`admin`/`admin`) before exposing the platform outside a trusted network.
 
@@ -196,5 +202,34 @@ By default this removes the Elementrix containers, **volumes (all data)**, image
 | `--keep-images` | Keep downloaded images |
 | `--keep-network` | Keep the `elementrix` Docker network |
 
-## Important Notes
-Please note you need license to run this platform please contact us for more information. please visit https://elementrix.io
+## Licensing
+
+A valid license is required to run this platform. Elementrix enforces feature availability and expiry through cryptographically signed PEM licenses linked to each deployment's Machine ID. To obtain a license, contact us via https://elementrix.io.
+
+### License contents
+
+| Field | Values / Constraints |
+|-------|----------------------|
+| `type` | `TRIAL` or `STANDARD` |
+| `productName` | Licensed product identifier (required) |
+| `modules` | Non-empty subset of: `CORE`, `DATA_SQL_INTERFACE`, `REFERENCE_DATA_MANAGEMENT`, `MARKETPLACE` |
+| `expirationDate` | Expiration timestamp (must be in the future) |
+| `serialNumbers` | Optional list of bound hardware / machine identifiers |
+
+The license payload does not contain per-tier user counts, API-call quotas, storage limits or overage pricing rules.
+
+### Activating a license
+
+1. Open **Administration → Settings → License Activation** in the portal.
+2. Copy your **Machine ID** and send it to us to receive your signed `license.pem`.
+3. Upload `license.pem` to activate.
+
+Admin API endpoints (require `SETTINGS_VIEW` / `SETTINGS_MANAGE`):
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /v1/system-setting/license/machine-id` | Retrieve the deployment Machine ID |
+| `POST /v1/system-setting/license/activate` | Upload and activate a signed `license.pem` (multipart file) |
+| `GET /v1/system-setting/license/status` | Current activation status, type, expiry and enabled modules |
+
+Full details: https://docs.elementrix.io/en/administration-licensing
