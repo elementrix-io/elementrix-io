@@ -93,7 +93,9 @@ Ensure the following files and directories are present in your deployment direct
 
 ### 1. Registry Login
 
-the images are hosted on a private registry (`elementrix.azurecr.io`), log in first:
+the images are hosted on a private registry (`elementrix.azurecr.io`). To get the registry credentials, please contact your sales manager.
+
+Log in first:
 
 ```bash
 docker login elementrix.azurecr.io
