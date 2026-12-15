@@ -10,7 +10,7 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 NETWORK_NAME="elementrix"
-WAIT_TIMEOUT="${WAIT_TIMEOUT:-180}"   # seconds to wait for containers
+WAIT_TIMEOUT="${WAIT_TIMEOUT:-300}"   # seconds to wait for containers
 COMPOSE_FILES=(
   -f services-docker-compose.yml
   -f microservices-docker-compose.yml
@@ -61,6 +61,11 @@ if [[ ! -f .env ]]; then
     cp .env.example .env
     echo "📄 Created .env from .env.example"
 fi
+if [[ ! -f .env.frontend ]]; then
+    [[ -f .env.frontend.example ]] || { echo -e "${RED}❌ Missing file: .env.frontend.example${NC}"; exit 1; }
+    cp .env.frontend.example .env.frontend
+    echo "📄 Created .env.frontend from .env.frontend.example"
+fi
 
 # ---------------------------------------------------------------------------
 # Configure the public host (IP or domain) in .env / .env.frontend.
@@ -107,8 +112,89 @@ if [[ -f .env.frontend ]]; then
     set_kv .env.frontend API_HOST               "$PUBLIC_HOST"
     set_kv .env.frontend KEYCLOAK_URL           "http://$PUBLIC_HOST:8080"
     set_kv .env.frontend KEYCLOAK_REDIRECT_URI  "http://$PUBLIC_HOST"
+    set_kv .env.frontend API_PORT               "9063"
+    set_kv .env.frontend API_PROTOCOL           "http"
+    set_kv .env.frontend DOCS_BASE_URL          "https://docs.elementrix.io"
+    # Realm must match the one Keycloak is created with (KC_REALM in .env)
+    FRONT_REALM=$(sed -nE 's/^KC_REALM[[:space:]]*[:=][[:space:]]*//p' .env 2>/dev/null | head -1 | tr -d "\"' \r")
+    [[ -z "$FRONT_REALM" ]] || set_kv .env.frontend KEYCLOAK_REALM "$FRONT_REALM"
 fi
 echo ""
+
+# ---------------------------------------------------------------------------
+# Mail service (SMTP) and allowed e-mail domain. MANDATORY: skipping aborts.
+# Values already in .env are offered as defaults (Enter keeps them; the
+# password is never shown).
+# ---------------------------------------------------------------------------
+abort_mandatory() {
+    echo -e "${RED}❌ $1 is mandatory. Skipping it is not accepted.${NC}"
+    echo -e "${RED}   Setup aborted. Run the installer again and provide the mail service details and the allowed domain.${NC}"
+    exit 1
+}
+
+env_value() {  # env_value <key>  -> value in .env, ignoring empty and template placeholders
+    local v; v=$(get_kv "$1")
+    [[ "$v" == "digitalforrest-me.com" ]] && v=""
+    printf '%s' "$v"
+}
+
+set_env() {  # set_env <key> <value>  (safe for any characters; keeps the ':' or '=' separator)
+    local key="$1" val="$2" tmp; tmp=$(mktemp)
+    KEY="$key" VAL="$val" awk '
+        BEGIN { k = ENVIRON["KEY"]; v = ENVIRON["VAL"]; done = 0 }
+        !done && index($0, k) == 1 && substr($0, length(k) + 1) ~ /^[ \t]*[:=]/ {
+            sep = substr($0, length(k) + 1); match(sep, /^[ \t]*[:=][ \t]*/)
+            print k substr(sep, 1, RLENGTH) v; done = 1; next }
+        { print }
+        END { if (!done) print k "=" v }' .env > "$tmp" && cat "$tmp" > .env
+    rm -f "$tmp"
+}
+
+ask_mail() {  # ask_mail <variable> <env key> <label> [hidden]
+    local var="$1" key="$2" label="$3" hidden="${4:-}" current value=""
+    current=$(env_value "$key")
+    if [[ -t 0 ]]; then
+        local shown=""
+        if [[ -n "$current" ]]; then
+            if [[ -n "$hidden" ]]; then shown=" [Enter keeps saved value]"; else shown=" [$current]"; fi
+        fi
+        if [[ -n "$hidden" ]]; then
+            read -r -s -p "   $label${shown}: " value; echo ""
+        else
+            read -r -p "   $label${shown}: " value
+        fi
+    fi
+    value="${value:-$current}"
+    [[ -n "$value" ]] || abort_mandatory "$label"
+    [[ "$value" != *[[:space:]\'\"]* ]] || { echo -e "${RED}❌ $label must not contain spaces or quotes. Setup aborted.${NC}"; exit 1; }
+    printf -v "$var" '%s' "$value"
+}
+
+if [[ -f .env ]]; then
+    echo "📧 Mail service and allowed domain (required)"
+    echo "   Elementrix cannot run without them. Leaving a value empty aborts the setup."
+    ask_mail MAIL_HOST   SPRING_MAIL_HOST     "SMTP host"
+    ask_mail MAIL_PORT   SPRING_MAIL_PORT     "SMTP port"
+    [[ "$MAIL_PORT" =~ ^[0-9]{1,5}$ ]] && (( MAIL_PORT >= 1 && MAIL_PORT <= 65535 )) \
+        || { echo -e "${RED}❌ Invalid SMTP port: '$MAIL_PORT'. Setup aborted.${NC}"; exit 1; }
+    ask_mail MAIL_USER   SPRING_MAIL_USERNAME "SMTP username"
+    ask_mail MAIL_PASS   SPRING_MAIL_PASSWORD "SMTP password" hidden
+    ask_mail MAIL_FROM   SPRING_MAIL_FROM     "Sender address (From)"
+    [[ "$MAIL_FROM" =~ ^[^@]+@[^@]+\.[^@]+$ ]] \
+        || { echo -e "${RED}❌ Invalid sender address: '$MAIL_FROM'. Setup aborted.${NC}"; exit 1; }
+    ask_mail ALLOWED_DOM ALLOWED_DOMAIN       "Allowed domain (e.g. example.com)"
+    [[ "$ALLOWED_DOM" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] \
+        || { echo -e "${RED}❌ Invalid domain: '$ALLOWED_DOM'. Setup aborted.${NC}"; exit 1; }
+
+    set_env SPRING_MAIL_HOST     "$MAIL_HOST"
+    set_env SPRING_MAIL_PORT     "$MAIL_PORT"
+    set_env SPRING_MAIL_USERNAME "$MAIL_USER"
+    set_env SPRING_MAIL_PASSWORD "$MAIL_PASS"
+    set_env SPRING_MAIL_FROM     "$MAIL_FROM"
+    set_env ALLOWED_DOMAIN       "$ALLOWED_DOM"
+    echo -e "${GREEN}✔ Mail service and allowed domain saved to .env${NC}"
+    echo ""
+fi
 
 # ---------------------------------------------------------------------------
 # Passwords. A new install gets random ones. An existing install keeps its own:
@@ -296,25 +382,70 @@ fi
 docker compose "${COMPOSE_FILES[@]}" up -d --remove-orphans
 
 echo ""
-echo "⏳ Waiting for containers (timeout ${WAIT_TIMEOUT}s)..."
+READY=true
 if $WAIT; then
+    READY=false
+    GRACE="${GRACE:-60}"          # seconds a container without a healthcheck must stay running
+    KC_REALM_NAME=$(get_kv KC_REALM); KC_REALM_NAME="${KC_REALM_NAME:-elementrix}"
+    echo "⏳ Waiting for all services to be ready (timeout ${WAIT_TIMEOUT}s)..."
+
+    # Prints the services that are not ready yet (comma separated)
+    pending_services() {
+        local svc state health code id started age now out=""
+        now=$(date +%s)
+        while read -r svc state health code id; do
+            [[ -n "$svc" ]] || continue
+            case "$state" in
+                exited)  # one-shot jobs (e.g. keycloak-init) are fine when they succeeded
+                    [[ "$code" == 0 ]] || out+="$svc(exit $code) " ;;
+                running)
+                    if [[ "$health" == healthy ]]; then :
+                    elif [[ -n "$health" ]]; then out+="$svc($health) "
+                    else  # no healthcheck: must have been up for GRACE seconds
+                        started=$(docker inspect -f '{{.State.StartedAt}}' "$id" 2>/dev/null || true)
+                        age=$(( now - $(date -d "${started:-now}" +%s 2>/dev/null || echo "$now") ))
+                        (( age >= GRACE )) || out+="$svc(starting) "
+                    fi ;;
+                *) out+="$svc($state) " ;;
+            esac
+        done < <(docker compose "${COMPOSE_FILES[@]}" ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCode}} {{.ID}}')
+        echo "${out% }" | tr ' ' ',' 
+    }
+
+    # Portal and Keycloak must actually answer (an HTTP status below 500)
+    http_ok() {
+        command -v curl >/dev/null || return 0
+        local code; code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$1" 2>/dev/null || true)
+        [[ "$code" =~ ^[0-9]{3}$ && "$code" -ge 200 && "$code" -lt 500 ]]
+    }
+
     deadline=$((SECONDS + WAIT_TIMEOUT))
     while true; do
-        # containers that are restarting, exited, or running-but-not-yet-healthy
-        pending=$(docker compose "${COMPOSE_FILES[@]}" ps --format '{{.Service}} {{.State}} {{.Health}}' \
-                  | awk '$2=="restarting" || $2=="exited" || $2=="created" || $3=="starting" || $3=="unhealthy" {print $1}' | paste -sd, -)
-        [[ -z "$pending" ]] && break
+        pending=$(pending_services)
+        if [[ -z "$pending" ]]; then
+            if http_ok "http://127.0.0.1:80/" && http_ok "http://127.0.0.1:8080/realms/${KC_REALM_NAME}"; then
+                READY=true; break
+            fi
+            pending="portal/keycloak not answering yet"
+        fi
         if (( SECONDS >= deadline )); then
-            echo -e "${YELLOW}⚠ Still not ready after ${WAIT_TIMEOUT}s: ${pending}${NC}"
-            echo "   Check logs: docker compose ${COMPOSE_FILES[*]} logs <service>"
+            echo -e "${RED}❌ Not ready after ${WAIT_TIMEOUT}s: ${pending}${NC}"
             break
         fi
-        sleep 3
+        printf '   waiting: %s\n' "$pending"
+        sleep 5
     done
 fi
 echo ""
 docker compose "${COMPOSE_FILES[@]}" ps
 echo ""
+
+if ! $READY; then
+    echo -e "${RED}⚠ Elementrix started but is NOT ready yet. Logging in may fail for a while.${NC}"
+    echo "   Check logs:   docker compose ${COMPOSE_FILES[*]} logs <service>"
+    echo "   Wait longer:  WAIT_TIMEOUT=600 $0"
+    exit 1
+fi
 
 # Detect server IP automatically
 SERVER_IP="$PUBLIC_HOST"
@@ -328,7 +459,7 @@ echo "███████╗███████╗███████╗�
 echo "╚══════╝╚══════╝╚══════╝╚═╝     ╚═╝╚══════╝╚═╝  ╚═══╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝"
 echo -e "${NC}"
 echo ""
-echo -e "${GREEN}✅ ELEMENTRIX PLATFORM IS READY${NC}"
+if $WAIT; then echo -e "${GREEN}✅ ELEMENTRIX PLATFORM IS READY${NC}"; else echo -e "${YELLOW}Elementrix started (readiness not checked: --no-wait)${NC}"; fi
 echo ""
 echo "🌐 Access URL:"
 echo "   http://$SERVER_IP:80"
@@ -338,6 +469,17 @@ echo "🌐 Access Prometheus URL:"
 echo "   http://$SERVER_IP:9090"
 echo "🌐 Access Alloy UI:"
 echo "   http://$SERVER_IP:12345"
+echo "🌐 Debezium Connect REST API (see https://docs.elementrix.io/en/debezium-guide):"
+echo "   Debezium Connect 1 (connect):       http://$SERVER_IP:8083"
+echo "   Debezium Connect 2 (kafka-connect): http://$SERVER_IP:8084"
+echo "🌐 Access Keycloak URL:"
+echo "   http://$SERVER_IP:8080"
+echo "🌐 Access Kafka UI:"
+echo "   http://$SERVER_IP:8085"
+if $SQL_ENABLED; then
+    echo "🌐 Access Trino (SQL Interface):"
+    echo "   http://$SERVER_IP:6443"
+fi
 echo ""
 echo "🔑 Default logins (change them now):  Keycloak admin / admin   Grafana admin / admin"
 echo "   Generated passwords are stored in .env (Kafka UI: KAFKA_UI_PASSWORD)"
