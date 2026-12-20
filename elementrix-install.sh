@@ -24,6 +24,7 @@ usage() {
     echo "  --no-wait  Do not wait for containers to become healthy"
 }
 
+ORIG_ARGS=("$@")
 PULL=false
 WAIT=true
 HOST_ARG="${ELEMENTRIX_HOST:-}"
@@ -44,18 +45,93 @@ echo "🚀 Starting ELEMENTRIX Platform..."
 echo ""
 
 # Pre-flight checks
+README_MSG="Install Docker by following the 'Docker Installation' section of README.md, then run this script again."
+
+has_internet() { curl -fsS --max-time 8 -o /dev/null https://get.docker.com 2>/dev/null; }
+
+install_docker() {
+    if [[ "$(uname -s)" != "Linux" ]]; then
+        echo -e "${RED}❌ Docker is not installed and automatic install only supports Linux. $README_MSG${NC}"; exit 1
+    fi
+    if ! command -v curl >/dev/null 2>&1 || ! has_internet; then
+        echo -e "${RED}❌ Docker is not installed and there is no internet access to download it.${NC}"
+        echo -e "${YELLOW}   $README_MSG${NC}"; exit 1
+    fi
+    local SUDO=""
+    if [[ $EUID -ne 0 ]]; then
+        command -v sudo >/dev/null 2>&1 || { echo -e "${RED}❌ Docker is not installed and installing it needs root or sudo. $README_MSG${NC}"; exit 1; }
+        SUDO="sudo"
+    fi
+    echo -e "${YELLOW}⚠ Docker is not installed.${NC}"
+    if [[ -t 0 ]]; then
+        read -r -p "   Install Docker Engine now using the official script from get.docker.com? [Y/n]: " answer
+        case "${answer,,}" in n|no) echo -e "${RED}❌ Docker is required. $README_MSG${NC}"; exit 1 ;; esac
+    else
+        echo -e "${RED}❌ Not running interactively, so Docker was not installed. $README_MSG${NC}"; exit 1
+    fi
+    local tmp; tmp=$(mktemp)
+    if ! curl -fsSL https://get.docker.com -o "$tmp" || ! $SUDO sh "$tmp"; then
+        rm -f "$tmp"
+        echo -e "${RED}❌ Docker installation failed. $README_MSG${NC}"; exit 1
+    fi
+    rm -f "$tmp"
+    $SUDO systemctl enable --now docker >/dev/null 2>&1 || $SUDO service docker start >/dev/null 2>&1 || true
+    if [[ $EUID -ne 0 ]] && ! docker info >/dev/null 2>&1; then
+        $SUDO usermod -aG docker "$USER"
+        echo "👤 Added $USER to the docker group."
+        if [[ -z "${ELEMENTRIX_REEXEC:-}" ]] && command -v sg >/dev/null 2>&1; then
+            # The current shell does not have the new group yet: restart the script under it
+            export ELEMENTRIX_REEXEC=1
+            exec sg docker -c "$(printf '%q ' "$(readlink -f "${BASH_SOURCE[0]}")" "${ORIG_ARGS[@]}")"
+        fi
+        echo -e "${YELLOW}Log out and back in (or run 'newgrp docker'), then run this script again.${NC}"; exit 0
+    fi
+    echo -e "${GREEN}✅ Docker installed.${NC}"
+}
+
 if ! command -v docker >/dev/null 2>&1; then
-    echo -e "${RED}❌ Docker is not installed.${NC}"; exit 1
+    install_docker
 fi
 if ! docker info >/dev/null 2>&1; then
     echo -e "${RED}❌ Docker daemon is not running or you lack permission (try sudo / docker group).${NC}"; exit 1
 fi
 if ! docker compose version >/dev/null 2>&1; then
-    echo -e "${RED}❌ Docker Compose v2 plugin is required.${NC}"; exit 1
+    echo -e "${RED}❌ Docker Compose v2 plugin is required. $README_MSG${NC}"; exit 1
 fi
 for f in services-docker-compose.yml microservices-docker-compose.yml monitoring-stack/docker-compose.yml; do
     [[ -f "$f" ]] || { echo -e "${RED}❌ Missing file: $f${NC}"; exit 1; }
 done
+
+# Private registry login (the platform images are not public)
+REGISTRY="elementrix.azurecr.io"
+registry_ok() { timeout 30 docker manifest inspect "$REGISTRY/admin:latest" >/dev/null 2>&1; }
+
+if ! registry_ok; then
+    if [[ "$(curl -s -o /dev/null -m 8 -w '%{http_code}' "https://$REGISTRY/v2/" 2>/dev/null || true)" == "000" ]]; then
+        echo -e "${YELLOW}⚠ Cannot reach $REGISTRY (no internet?). Skipping registry login: images must already be on this machine.${NC}"
+    else
+        echo "🔑 Docker login to $REGISTRY is required (the images are private)."
+        echo "   Credentials come from your sales manager. Env: ELEMENTRIX_REGISTRY_USER / ELEMENTRIX_REGISTRY_PASSWORD."
+        reg_user="${ELEMENTRIX_REGISTRY_USER:-}"; reg_pass="${ELEMENTRIX_REGISTRY_PASSWORD:-}"
+        logged_in=false
+        for attempt in 1 2 3; do
+            if [[ -z "$reg_user" || -z "$reg_pass" ]]; then
+                [[ -t 0 ]] || break
+                read -r -p "   Registry username: " reg_user
+                read -r -s -p "   Registry password (hidden): " reg_pass; echo ""
+            fi
+            if [[ -n "$reg_user" && -n "$reg_pass" ]] \
+               && printf '%s' "$reg_pass" | docker login "$REGISTRY" -u "$reg_user" --password-stdin >/dev/null 2>&1; then
+                logged_in=true; break
+            fi
+            echo -e "${YELLOW}   Login failed (attempt $attempt/3).${NC}"
+            reg_user=""; reg_pass=""
+        done
+        unset reg_pass
+        $logged_in || { echo -e "${RED}❌ Could not log in to $REGISTRY. Run 'docker login $REGISTRY' (see README, Registry Login) and try again.${NC}"; exit 1; }
+        echo -e "${GREEN}✅ Logged in to $REGISTRY.${NC}"
+    fi
+fi
 if [[ ! -f .env ]]; then
     [[ -f .env.example ]] || { echo -e "${RED}❌ Missing file: .env.example${NC}"; exit 1; }
     cp .env.example .env
@@ -240,6 +316,7 @@ ensure_secret REDIS_PASSWORD "${redis_current:-$(random_secret)}" "$redis_curren
 sed -i -E "/^REDIS_URL/s|:$MARK@|:$(get_kv REDIS_PASSWORD)@|" .env
 
 ensure_secret KAFKA_UI_PASSWORD "$(random_secret)" "admin"
+ensure_secret ELEMENTRIX_MCP_CLIENT_SECRET "$(random_secret)" ""
 chmod 600 .env
 
 # ---------------------------------------------------------------------------
@@ -351,6 +428,50 @@ if $SQL_ENABLED; then
         done
         ( umask 077; printf "%s='%s'\n" "$name" "$value" >> .env.trino )
     done
+    # The microservices read their own Trino/Iceberg/MinIO settings from .env.
+    # Reuse the answers above where possible; ask only for what is still empty.
+    trino_val() { sed -nE "s|^$1=||p" .env.trino 2>/dev/null | head -1 | sed -E "s/^'(.*)'$/\1/"; }
+    env_has()   { local v; v=$(get_kv "$1"); [[ -n "$v" && "$v" != "$MARK" ]]; }
+    env_put() {  # env_put <key> <value>: escapes sed and compose specials, appends if missing
+        local k="${1//./\\.}" v="$2"
+        v="${v//\$/\$\$}"; v="${v//\\/\\\\}"; v="${v//&/\\&}"; v="${v//|/\\|}"
+        if grep -qE "^${k}[[:space:]]*[:=]" .env; then
+            sed -i -E "s|^(${k}[[:space:]]*[:=][[:space:]]*).*|\1${v}|" .env
+        else
+            [[ -z "$(tail -c1 .env)" ]] || echo >> .env
+            printf '%s=%s\n' "$1" "${2//\$/\$\$}" >> .env
+        fi
+    }
+    env_fill() {  # env_fill <key> <default> <prompt> <plain|secret> [value to reuse]
+        local key="$1" def="$2" value="${5:-}" hide=""
+        env_has "$key" && return 0
+        [[ "$4" == secret ]] && hide="-s"
+        if [[ -z "$value" && -t 0 ]]; then
+            while [[ -z "$value" || "$value" == *[[:space:]\'\"]* ]]; do
+                read -r $hide -p "   $3${def:+ [$def]}: " value
+                [[ -z "$hide" ]] || echo ""
+                value="${value:-$def}"
+            done
+        fi
+        if [[ -n "$value" ]]; then
+            env_put "$key" "$value"
+        else
+            echo -e "${YELLOW}⚠ $key is empty in .env: the SQL Interface will not work until you set it${NC}"
+        fi
+    }
+    echo "🔧 Configuring Trino/Iceberg settings in .env..."
+    env_fill ICEBERG_JDBC_URL     ""          "Iceberg catalog JDBC URL (jdbc:postgresql://host:5432/db)" plain  "$(trino_val ICEBERG_JDBC_URL)"
+    env_fill ICEBERG_USERNAME     ""          "Iceberg catalog DB user"              plain  "$(trino_val ICEBERG_DB_USER)"
+    env_fill ICEBERG_PASS         ""          "Iceberg catalog DB password"          secret "$(trino_val ICEBERG_DB_PASSWORD)"
+    env_fill ICEBERG_WAREHOUSE    ""          "Iceberg warehouse (s3://bucket/path)" plain  "$(trino_val ICEBERG_WAREHOUSE_DIR)"
+    env_fill ICEBERG_S3_ENDPOINT  ""          "MinIO/S3 endpoint URL"                plain  "$(trino_val ICEBERG_S3_ENDPOINT)"
+    env_fill ICEBERG_S3_REGION    "us-east-1" "S3 region"                            plain  "$(trino_val ICEBERG_S3_REGION)"
+    env_fill ICEBERG_S3_ACCESSKEY ""          "S3 access key ID"                     plain  "$(trino_val ICEBERG_S3_ACCESS_KEY)"
+    env_fill ICEBERG_S3_SECRETKEY ""          "S3 secret access key"                 secret "$(trino_val ICEBERG_S3_SECRET_KEY)"
+    env_fill TRINO_JDBC_URL       "jdbc:trino://trino:8080" "Trino JDBC URL"         plain
+    [[ "$(get_kv TRINO_JDBC_URL)" != "jdbc:trino://trino:8080" ]] || env_put TRINO_SSL false
+    env_fill TRINO_ADMIN_PASSWORD ""          "Trino admin password"                 secret
+    chmod 600 .env
     COMPOSE_FILES+=(--profile sql)
     echo "✅ SQL Interface enabled."
 else
