@@ -485,7 +485,7 @@ if $WAIT; then
     pending_services() {
         local svc state health code id started age now out=""
         now=$(date +%s)
-        while read -r svc state health code id; do
+        while IFS='|' read -r svc state health code id; do
             [[ -n "$svc" ]] || continue
             case "$state" in
                 exited)  # one-shot jobs (e.g. keycloak-init) are fine when they succeeded
@@ -500,7 +500,7 @@ if $WAIT; then
                     fi ;;
                 *) out+="$svc($state) " ;;
             esac
-        done < <(docker compose "${COMPOSE_FILES[@]}" ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCode}} {{.ID}}')
+        done < <(docker compose "${COMPOSE_FILES[@]}" ps -a --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}|{{.ID}}')
         echo "${out% }" | tr ' ' ',' 
     }
 
