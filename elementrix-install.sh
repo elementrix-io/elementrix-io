@@ -156,6 +156,10 @@ set_kv() {  # set_kv <file> <key> <value>  (keeps the file's ':' or '=' separato
     fi
 }
 
+get_kv() {  # get_kv <key> [file, default .env]  -> value without surrounding quotes
+    sed -nE "s|^${1//./\\.}[[:space:]]*[:=][[:space:]]*||p" "${2:-.env}" | head -1 | sed -E "s/[[:space:]]*$//; s/^[\"'](.*)[\"']$/\1/"
+}
+
 DETECTED_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 CURRENT_HOST=$(sed -nE 's/^APP_HOST=//p' .env.frontend 2>/dev/null | head -1)
 case "$CURRENT_HOST" in ""|127.0.0.1|localhost) CURRENT_HOST="" ;; esac
@@ -275,10 +279,6 @@ fi
 MARK="__GENERATE__"
 
 random_secret() { head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-32; }
-
-get_kv() {  # get_kv <key> [file, default .env]  -> value without surrounding quotes
-    sed -nE "s|^${1//./\\.}[[:space:]]*[:=][[:space:]]*||p" "${2:-.env}" | head -1 | sed -E "s/[[:space:]]*$//; s/^[\"'](.*)[\"']$/\1/"
-}
 
 EXISTING=false
 volumes=$(docker volume ls -q --filter label=com.docker.compose.volume=postgres_data)
