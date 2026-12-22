@@ -333,6 +333,7 @@ use_default ICEBERG_WAREHOUSE    "s3://iceberg/iceberg-warehouse"
 use_default ICEBERG_JDBC_URL     "jdbc:postgresql://postgres:5432/iceberg_db" "jdbc:postgresql://iceberg-db-host:5432/iceberg_db"
 use_default ICEBERG_USERNAME     "$(get_kv DB_USER_NAME)"
 use_default ICEBERG_PASS         "$(get_kv DB_PASSWORD)"
+use_default TRINO_ADMIN_PASSWORD "$(random_secret)"
 use_default TRINO_JDBC_URL       "jdbc:trino://trino:8080" "jdbc:trino://trino-host:6443"
 [[ "$(get_kv TRINO_JDBC_URL)" != "jdbc:trino://trino:8080" ]] || set_env TRINO_SSL false
 chmod 600 .env
@@ -431,15 +432,6 @@ if $SQL_ENABLED; then
         ( umask 077; printf "%s='%s'\n" "$name" "$value" >> .env.trino )
     done
 
-    current=$(get_kv TRINO_ADMIN_PASSWORD)
-    if [[ -z "$current" && -t 0 ]]; then
-        while [[ -z "$current" || "$current" == *[[:space:]\'\"]* ]]; do
-            read -r -p "   Trino admin password: " current
-        done
-        set_env TRINO_ADMIN_PASSWORD "$current"
-    elif [[ -z "$current" ]]; then
-        echo -e "${YELLOW}⚠ TRINO_ADMIN_PASSWORD is not set in .env${NC}"
-    fi
     chmod 600 .env
     COMPOSE_FILES+=(--profile sql)
     echo "✅ SQL Interface enabled."

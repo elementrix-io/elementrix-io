@@ -142,7 +142,7 @@ During setup the installer asks for the SMTP details (`SPRING_MAIL_HOST`, `SPRIN
 
 ## SQL Interface (Trino + OPA)
 
-The SQL Interface is optional. The installer asks whether to enable it and, if so, for a Trino admin password.
+The SQL Interface is optional. The installer only asks whether to enable it. The Trino admin password is generated and saved in `.env` as `TRINO_ADMIN_PASSWORD`.
 
 > **If you skip it, the SQL Interface feature will be disabled and unavailable for use.** Trino and OPA are then not pulled or started.
 
