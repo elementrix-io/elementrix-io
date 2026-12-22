@@ -142,21 +142,16 @@ During setup the installer asks for the SMTP details (`SPRING_MAIL_HOST`, `SPRIN
 
 ## SQL Interface (Trino + OPA)
 
-The SQL Interface is optional and needs S3 storage (AWS S3 or compatible, such as MinIO) for the OPA policy bundle. The installer asks for the S3 details.
+The SQL Interface is optional. The installer asks whether to enable it and, if so, for a Trino admin password.
 
-> **If you skip this configuration, the SQL Interface feature will be disabled and unavailable for use.** Trino and OPA are then not pulled or started.
+> **If you skip it, the SQL Interface feature will be disabled and unavailable for use.** Trino and OPA are then not pulled or started.
 
-| Installer input | Notes |
-|---|---|
-| Bucket name, region | Region defaults to `us-east-1` |
-| Endpoint URL | Leave empty for AWS |
-| Policy bundle path | Defaults to `bundle.tar.gz`; upload the bundle to the bucket |
-| Access key ID, secret access key | Saved in `.env.sql` |
+Its storage and database ship with the platform and need no input:
 
-- **Enable later or change:** run `./elementrix-install.sh` again. With saved settings you can keep, reconfigure or skip. Skipping removes the Trino and OPA containers.
-- **Without a terminal:** saved settings are used if present, otherwise the SQL Interface stays disabled.
-- **Data sources:** catalogs are in `etc/catalog/`. Their values come from `.env.trino` (names listed in `.env.trino.example`); the installer asks for any that are missing.
-- **Policies:** the bundle needs `allow`, `batch` and `column_mask` rules under `package trino`.
+- **S3 storage:** SeaweedFS (port 8333). The keys are generated and saved as `MINIO_*` and `ICEBERG_S3_*` in `.env`. To use external S3, change those values before running the installer.
+- **Iceberg catalog:** the `iceberg_db` database in Postgres, saved as `ICEBERG_*` in `.env`.
+- **Policies:** upload `bundle.tar.gz` to the `opa-bundles` bucket. It needs `allow`, `batch` and `column_mask` rules under `package trino`.
+- **Data sources:** catalogs are in `etc/catalog/`. Elasticsearch and Iceberg settings are taken from `.env` on every run.
 - **Demo setup:** Trino runs over HTTP on port 6443 with no login, so any username is accepted. Restrict the port to trusted addresses.
 
 ## Passwords

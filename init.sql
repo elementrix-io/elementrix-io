@@ -55,4 +55,9 @@ BEGIN
     ALTER TABLE elementrix.permission ADD COLUMN rate_per_hour NUMERIC;
   END IF;
 END
+$$;
 
+-- Separate database for the Iceberg JDBC catalog (used by Trino)
+CREATE DATABASE iceberg_db OWNER elementrix;
+\connect iceberg_db
+\i /iceberg-catalog.sql

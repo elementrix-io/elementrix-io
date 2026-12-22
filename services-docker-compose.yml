@@ -164,6 +164,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./iceberg-catalog.sql:/iceberg-catalog.sql:ro
     networks:
       - elementrix
     healthcheck:
@@ -172,6 +173,30 @@ services:
       timeout: 5s
       retries: 30
       start_period: 20s
+
+  # S3-compatible storage for Iceberg data and the OPA policy bundle
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.57
+    container_name: seaweedfs
+    hostname: seaweedfs
+    restart: always
+    command: ["mini", "-dir=/data", "-admin.ui=false", "-webdav=false", "-master.telemetry=false"]
+    environment:
+      # Same keys as MINIO_* in .env; setting them turns S3 authentication on
+      AWS_ACCESS_KEY_ID: "${MINIO_ACCESS_KEY:-}"
+      AWS_SECRET_ACCESS_KEY: "${MINIO_SECRET_KEY:-}"
+      S3_BUCKET: "${MINIO_BUCKET:-opa-bundles},iceberg"   # created on startup
+    ports:
+      - "8333:8333"   # S3 API only; the other SeaweedFS ports stay internal
+    volumes:
+      - seaweedfs_data:/data
+    networks:
+      - elementrix
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8333/healthz >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
 
   redis:
     image: redis:latest
@@ -413,4 +438,5 @@ volumes:
   kafka-data: {}
   postgres_data: {}
   elasticsearch_data: {}
+  seaweedfs_data: {}
   keycloak_data: {}

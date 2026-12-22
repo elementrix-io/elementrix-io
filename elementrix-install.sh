@@ -118,7 +118,7 @@ if ! registry_ok; then
             if [[ -z "$reg_user" || -z "$reg_pass" ]]; then
                 [[ -t 0 ]] || break
                 read -r -p "   Registry username: " reg_user
-                read -r -s -p "   Registry password (hidden): " reg_pass; echo ""
+                read -r -p "   Registry password: " reg_pass
             fi
             if [[ -n "$reg_user" && -n "$reg_pass" ]] \
                && printf '%s' "$reg_pass" | docker login "$REGISTRY" -u "$reg_user" --password-stdin >/dev/null 2>&1; then
@@ -199,8 +199,8 @@ echo ""
 
 # ---------------------------------------------------------------------------
 # Mail service (SMTP) and allowed e-mail domain. MANDATORY: skipping aborts.
-# Values already in .env are offered as defaults (Enter keeps them; the
-# password is never shown).
+# Values already in .env are offered as defaults (Enter keeps them; a typed
+# password is visible, but the saved one is not printed).
 # ---------------------------------------------------------------------------
 abort_mandatory() {
     echo -e "${RED}❌ $1 is mandatory. Skipping it is not accepted.${NC}"
@@ -234,11 +234,7 @@ ask_mail() {  # ask_mail <variable> <env key> <label> [hidden]
         if [[ -n "$current" ]]; then
             if [[ -n "$hidden" ]]; then shown=" [Enter keeps saved value]"; else shown=" [$current]"; fi
         fi
-        if [[ -n "$hidden" ]]; then
-            read -r -s -p "   $label${shown}: " value; echo ""
-        else
-            read -r -p "   $label${shown}: " value
-        fi
+        read -r -p "   $label${shown}: " value
     fi
     value="${value:-$current}"
     [[ -n "$value" ]] || abort_mandatory "$label"
@@ -280,8 +276,8 @@ MARK="__GENERATE__"
 
 random_secret() { head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-32; }
 
-get_kv() {  # get_kv <key>  -> value from .env without surrounding quotes
-    sed -nE "s|^${1//./\\.}[[:space:]]*[:=][[:space:]]*||p" .env | head -1 | sed -E "s/[[:space:]]*$//; s/^[\"'](.*)[\"']$/\1/"
+get_kv() {  # get_kv <key> [file, default .env]  -> value without surrounding quotes
+    sed -nE "s|^${1//./\\.}[[:space:]]*[:=][[:space:]]*||p" "${2:-.env}" | head -1 | sed -E "s/[[:space:]]*$//; s/^[\"'](.*)[\"']$/\1/"
 }
 
 EXISTING=false
@@ -317,47 +313,42 @@ sed -i -E "/^REDIS_URL/s|:$MARK@|:$(get_kv REDIS_PASSWORD)@|" .env
 
 ensure_secret KAFKA_UI_PASSWORD "$(random_secret)" "admin"
 ensure_secret ELEMENTRIX_MCP_CLIENT_SECRET "$(random_secret)" ""
+
+# Bundled S3 storage (SeaweedFS) and Iceberg catalog database (in Postgres)
+use_default() {  # use_default <key> <value> [old placeholder]: keeps any real value
+    local current; current=$(get_kv "$1")
+    [[ -z "$current" || "$current" == "$MARK" || "$current" == "${3:-}" ]] || return 0
+    set_env "$1" "$2"
+}
+s3_access=$(random_secret); s3_secret=$(random_secret)
+use_default MINIO_URL            "http://seaweedfs:8333" "http://minio-host:9000"
+use_default MINIO_BUCKET         "opa-bundles"
+use_default MINIO_ACCESS_KEY     "$s3_access"
+use_default MINIO_SECRET_KEY     "$s3_secret"
+use_default ICEBERG_S3_ENDPOINT  "$(get_kv MINIO_URL)" "http://minio-host:9000"
+use_default ICEBERG_S3_REGION    "us-east-1"
+use_default ICEBERG_S3_ACCESSKEY "$(get_kv MINIO_ACCESS_KEY)"
+use_default ICEBERG_S3_SECRETKEY "$(get_kv MINIO_SECRET_KEY)"
+use_default ICEBERG_WAREHOUSE    "s3://iceberg/iceberg-warehouse"
+use_default ICEBERG_JDBC_URL     "jdbc:postgresql://postgres:5432/iceberg_db" "jdbc:postgresql://iceberg-db-host:5432/iceberg_db"
+use_default ICEBERG_USERNAME     "$(get_kv DB_USER_NAME)"
+use_default ICEBERG_PASS         "$(get_kv DB_PASSWORD)"
+use_default TRINO_JDBC_URL       "jdbc:trino://trino:8080" "jdbc:trino://trino-host:6443"
+[[ "$(get_kv TRINO_JDBC_URL)" != "jdbc:trino://trino:8080" ]] || set_env TRINO_SSL false
 chmod 600 .env
 
 # ---------------------------------------------------------------------------
-# SQL Interface (Trino + OPA). OPA needs S3; without it both services are
-# left out: the "sql" compose profile stays off, so they are not pulled/started.
+# SQL Interface (Trino + OPA). OPA reads its policy bundle from the S3 storage
+# set by MINIO_* in .env. Disabled: the "sql" compose profile stays off.
 # ---------------------------------------------------------------------------
 SQL_ENV_FILE=".env.sql"
-SQL_SKIP_MSG="If you skip this configuration, the SQL Interface feature will be disabled and unavailable for use."
+SQL_SKIP_MSG="If you skip this, the SQL Interface feature will be disabled and unavailable for use."
 
-ask() {  # ask <variable> <prompt> [default]  (no default = required)
-    local value=""
-    while [[ -z "$value" ]]; do
-        read -r -p "   $2${3:+ [$3]}: " value
-        value="${value:-${3:-}}"
-        [[ "$value" != *[[:space:]\'\"]* ]] || { echo -e "${YELLOW}   No spaces or quotes allowed${NC}"; value=""; }
-    done
-    printf -v "$1" '%s' "$value"
-}
-
-configure_s3() {
-    local endpoint bucket region bundle access secret="" url
-    ask bucket   "S3 bucket name"
-    ask region   "S3 region" "us-east-1"
-    read -r -p "   S3 endpoint URL, for MinIO or other S3-compatible storage (empty = AWS): " endpoint
-    ask bundle   "OPA policy bundle path inside the bucket" "bundle.tar.gz"
-    ask access   "S3 access key ID"
-    while [[ -z "$secret" ]]; do
-        read -r -s -p "   S3 secret access key (hidden): " secret; echo ""
-        [[ "$secret" != *[[:space:]\'\"]* ]] || { echo -e "${YELLOW}   No spaces or quotes allowed${NC}"; secret=""; }
-    done
-
-    if [[ -n "$endpoint" ]]; then
-        url="${endpoint%/}/$bucket"
-    elif [[ "$bucket" == *.* ]]; then   # dotted names break the TLS wildcard
-        url="https://s3.$region.amazonaws.com/$bucket"
-    else
-        url="https://$bucket.s3.$region.amazonaws.com"
-    fi
+configure_opa() {
+    local url; url=$(get_kv MINIO_URL); url="${url%/}/$(get_kv MINIO_BUCKET)"
 
     ( umask 077; printf "AWS_ACCESS_KEY_ID='%s'\nAWS_SECRET_ACCESS_KEY='%s'\nAWS_REGION='%s'\n" \
-        "$access" "$secret" "$region" > "$SQL_ENV_FILE" )
+        "$(get_kv MINIO_ACCESS_KEY)" "$(get_kv MINIO_SECRET_KEY)" "$(get_kv ICEBERG_S3_REGION)" > "$SQL_ENV_FILE" )
     chmod 600 "$SQL_ENV_FILE"
 
     # Docker leaves an empty directory behind if the file was missing on a past run
@@ -373,7 +364,7 @@ services:
 bundles:
   authz:
     service: s3
-    resource: "$bundle"
+    resource: "bundle.tar.gz"
     polling:
       min_delay_seconds: 10
       max_delay_seconds: 30
@@ -386,31 +377,44 @@ SAVED=false
 [[ -f "$SQL_ENV_FILE" && -f opa-config.yaml ]] && SAVED=true
 
 if [[ -t 0 ]]; then
-    echo "🗄 SQL Interface (Trino + OPA) requires S3 storage."
+    echo "🗄 SQL Interface (Trino + OPA)"
     echo -e "${YELLOW}   $SQL_SKIP_MSG${NC}"
-    if $SAVED; then
-        read -r -p "   Saved S3 configuration found. [K]eep, [r]econfigure or [s]kip? " answer
-        case "${answer,,}" in
-            r*) configure_s3; SQL_ENABLED=true ;;
-            s*) ;;
-            *)  SQL_ENABLED=true ;;
-        esac
-    else
-        read -r -p "   Configure S3 now? [y/N]: " answer
-        case "${answer,,}" in
-            y|yes) configure_s3; SQL_ENABLED=true ;;
-        esac
-    fi
+    if $SAVED; then default="Y/n"; else default="y/N"; fi
+    read -r -p "   Enable the SQL Interface? [$default]: " answer
+    case "${answer,,}" in
+        y|yes) SQL_ENABLED=true ;;
+        "") SQL_ENABLED=$SAVED ;;
+    esac
 elif $SAVED; then
     SQL_ENABLED=true
 fi
+! $SQL_ENABLED || configure_opa
 
 if $SQL_ENABLED; then
     for f in etc/config.properties etc/jvm.config etc/node.properties; do
         [[ -f "$f" ]] || { echo -e "${RED}❌ SQL Interface needs the Trino config file: $f${NC}"; exit 1; }
     done
 
-    # Ask for any ${ENV:NAME} used in ./etc that .env.trino does not define yet
+    # Trino's Elasticsearch settings are never asked: they follow ES_URLS,
+    # ES_USER_NAME and ES_PASSWORD in .env (refreshed on every run)
+    es_url=$(get_kv ES_URLS); es_url="${es_url%%,*}"   # first URL if several
+    es_url="${es_url#*://}"; es_url="${es_url%%/*}"    # host[:port]
+    es_host="${es_url%:*}"; es_port=9200
+    [[ "$es_url" != *:* ]] || es_port="${es_url##*:}"
+    [[ -n "$es_host" ]] || { echo -e "${RED}❌ ES_URLS is not set in .env${NC}"; exit 1; }
+    [[ ! -f .env.trino ]] || sed -i -E '/^ELASTIC_(HOST|PORT|USER|PASSWORD)=/d' .env.trino
+    ( umask 077; printf "ELASTIC_HOST='%s'\nELASTIC_PORT='%s'\nELASTIC_USER='%s'\nELASTIC_PASSWORD='%s'\n" \
+        "$es_host" "$es_port" "$(get_kv ES_USER_NAME)" "$(get_kv ES_PASSWORD)" >> .env.trino )
+
+    # Iceberg settings follow .env the same way
+    [[ ! -f .env.trino ]] || sed -i -E '/^ICEBERG_/d' .env.trino
+    for pair in JDBC_URL:ICEBERG_JDBC_URL DB_USER:ICEBERG_USERNAME DB_PASSWORD:ICEBERG_PASS \
+                WAREHOUSE_DIR:ICEBERG_WAREHOUSE S3_ENDPOINT:ICEBERG_S3_ENDPOINT S3_REGION:ICEBERG_S3_REGION \
+                S3_ACCESS_KEY:ICEBERG_S3_ACCESSKEY S3_SECRET_KEY:ICEBERG_S3_SECRETKEY; do
+        ( umask 077; printf "ICEBERG_%s='%s'\n" "${pair%%:*}" "$(get_kv "${pair#*:}")" >> .env.trino )
+    done
+
+    # Ask for any other ${ENV:NAME} used in ./etc that .env.trino does not define yet
     names=$( { grep -rhv '^[[:space:]]*#' etc --include='*.properties' | grep -oE '\$\{ENV:[A-Za-z0-9_]+\}' || true; } \
              | sed -E 's/^\$\{ENV:|\}$//g' | sort -u)
     for name in $names; do
@@ -420,57 +424,22 @@ if $SQL_ENABLED; then
             continue
         fi
         [[ -t 0 ]] || { echo -e "${RED}❌ $name is missing from .env.trino${NC}"; exit 1; }
-        hide=""; [[ "$name" =~ PASSWORD|SECRET|KEY ]] && hide="-s"
         value=""
         while [[ -z "$value" || "$value" == *\'* ]]; do
-            read -r $hide -p "   $name (no single quotes): " value
-            [[ -z "$hide" ]] || echo ""
+            read -r -p "   $name (no single quotes): " value
         done
         ( umask 077; printf "%s='%s'\n" "$name" "$value" >> .env.trino )
     done
-    # The microservices read their own Trino/Iceberg/MinIO settings from .env.
-    # Reuse the answers above where possible; ask only for what is still empty.
-    trino_val() { sed -nE "s|^$1=||p" .env.trino 2>/dev/null | head -1 | sed -E "s/^'(.*)'$/\1/"; }
-    env_has()   { local v; v=$(get_kv "$1"); [[ -n "$v" && "$v" != "$MARK" ]]; }
-    env_put() {  # env_put <key> <value>: escapes sed and compose specials, appends if missing
-        local k="${1//./\\.}" v="$2"
-        v="${v//\$/\$\$}"; v="${v//\\/\\\\}"; v="${v//&/\\&}"; v="${v//|/\\|}"
-        if grep -qE "^${k}[[:space:]]*[:=]" .env; then
-            sed -i -E "s|^(${k}[[:space:]]*[:=][[:space:]]*).*|\1${v}|" .env
-        else
-            [[ -z "$(tail -c1 .env)" ]] || echo >> .env
-            printf '%s=%s\n' "$1" "${2//\$/\$\$}" >> .env
-        fi
-    }
-    env_fill() {  # env_fill <key> <default> <prompt> <plain|secret> [value to reuse]
-        local key="$1" def="$2" value="${5:-}" hide=""
-        env_has "$key" && return 0
-        [[ "$4" == secret ]] && hide="-s"
-        if [[ -z "$value" && -t 0 ]]; then
-            while [[ -z "$value" || "$value" == *[[:space:]\'\"]* ]]; do
-                read -r $hide -p "   $3${def:+ [$def]}: " value
-                [[ -z "$hide" ]] || echo ""
-                value="${value:-$def}"
-            done
-        fi
-        if [[ -n "$value" ]]; then
-            env_put "$key" "$value"
-        else
-            echo -e "${YELLOW}⚠ $key is empty in .env: the SQL Interface will not work until you set it${NC}"
-        fi
-    }
-    echo "🔧 Configuring Trino/Iceberg settings in .env..."
-    env_fill ICEBERG_JDBC_URL     ""          "Iceberg catalog JDBC URL (jdbc:postgresql://host:5432/db)" plain  "$(trino_val ICEBERG_JDBC_URL)"
-    env_fill ICEBERG_USERNAME     ""          "Iceberg catalog DB user"              plain  "$(trino_val ICEBERG_DB_USER)"
-    env_fill ICEBERG_PASS         ""          "Iceberg catalog DB password"          secret "$(trino_val ICEBERG_DB_PASSWORD)"
-    env_fill ICEBERG_WAREHOUSE    ""          "Iceberg warehouse (s3://bucket/path)" plain  "$(trino_val ICEBERG_WAREHOUSE_DIR)"
-    env_fill ICEBERG_S3_ENDPOINT  ""          "MinIO/S3 endpoint URL"                plain  "$(trino_val ICEBERG_S3_ENDPOINT)"
-    env_fill ICEBERG_S3_REGION    "us-east-1" "S3 region"                            plain  "$(trino_val ICEBERG_S3_REGION)"
-    env_fill ICEBERG_S3_ACCESSKEY ""          "S3 access key ID"                     plain  "$(trino_val ICEBERG_S3_ACCESS_KEY)"
-    env_fill ICEBERG_S3_SECRETKEY ""          "S3 secret access key"                 secret "$(trino_val ICEBERG_S3_SECRET_KEY)"
-    env_fill TRINO_JDBC_URL       "jdbc:trino://trino:8080" "Trino JDBC URL"         plain
-    [[ "$(get_kv TRINO_JDBC_URL)" != "jdbc:trino://trino:8080" ]] || env_put TRINO_SSL false
-    env_fill TRINO_ADMIN_PASSWORD ""          "Trino admin password"                 secret
+
+    current=$(get_kv TRINO_ADMIN_PASSWORD)
+    if [[ -z "$current" && -t 0 ]]; then
+        while [[ -z "$current" || "$current" == *[[:space:]\'\"]* ]]; do
+            read -r -p "   Trino admin password: " current
+        done
+        set_env TRINO_ADMIN_PASSWORD "$current"
+    elif [[ -z "$current" ]]; then
+        echo -e "${YELLOW}⚠ TRINO_ADMIN_PASSWORD is not set in .env${NC}"
+    fi
     chmod 600 .env
     COMPOSE_FILES+=(--profile sql)
     echo "✅ SQL Interface enabled."
@@ -503,6 +472,16 @@ fi
 docker compose "${COMPOSE_FILES[@]}" up -d --remove-orphans
 
 echo ""
+# init.sql only runs on a new Postgres volume, so create what is missing here
+retry() { local i; for i in {1..30}; do "$@" && return 0; sleep 2; done; return 1; }
+if retry docker exec postgres pg_isready -q -h localhost -U elementrix; then
+    [[ -n "$(docker exec postgres psql -U elementrix -d elementrix -tAc "SELECT 1 FROM pg_database WHERE datname='iceberg_db'")" ]] \
+        || docker exec postgres createdb -U elementrix iceberg_db
+    docker exec -i postgres psql -q -v ON_ERROR_STOP=1 -U elementrix -d iceberg_db < iceberg-catalog.sql >/dev/null 2>&1 \
+        || echo -e "${YELLOW}⚠ Could not create the Iceberg catalog tables in iceberg_db${NC}"
+else
+    echo -e "${YELLOW}⚠ Postgres is not ready: could not check the iceberg_db database${NC}"
+fi
 READY=true
 if $WAIT; then
     READY=false
@@ -595,6 +574,8 @@ echo "   Debezium Connect 1 (connect):       http://$SERVER_IP:8083"
 echo "   Debezium Connect 2 (kafka-connect): http://$SERVER_IP:8084"
 echo "🌐 Access Keycloak URL:"
 echo "   http://$SERVER_IP:8080"
+echo "🌐 S3 storage (SeaweedFS; keys are MINIO_* in .env):"
+echo "   http://$SERVER_IP:8333"
 echo "🌐 Access Kafka UI:"
 echo "   http://$SERVER_IP:8085"
 if $SQL_ENABLED; then
